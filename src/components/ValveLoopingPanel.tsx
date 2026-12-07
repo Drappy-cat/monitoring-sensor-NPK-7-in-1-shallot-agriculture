@@ -100,7 +100,8 @@ export default function ValveLoopingPanel({
             {reading?.ValveStatus || 'CLOSED'}
           </div>
           <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
-            Debit: {reading?.Debit !== undefined ? reading.Debit.toFixed(1) : '0.0'} L/min
+            Debit: {reading?.Debit !== undefined ? reading.Debit.toFixed(1) : '0.0'} L/min (
+            {reading?.Debit !== undefined ? ((reading.Debit * 1000) / 60).toFixed(1) : '0.0'} mL/s)
           </div>
         </div>
 
@@ -113,7 +114,7 @@ export default function ValveLoopingPanel({
             {toggleTime}
           </div>
           <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
-            Durasi terakhir: {lastDuration} ({liveTotalLiters} L)
+            {lastDuration} • {liveTotalLiters} L ({liveTotalMl} mL)
           </div>
         </div>
       </div>

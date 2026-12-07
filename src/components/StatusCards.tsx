@@ -14,6 +14,10 @@ interface MetricCardProps {
   label: string;
   value: string | number;
   unit?: string;
+  subValue?: {
+    value: string;
+    unit?: string;
+  };
   caption?: string;
   badge?: {
     text: string;
@@ -21,7 +25,7 @@ interface MetricCardProps {
   };
 }
 
-function MetricCard({ label, value, unit, caption, badge }: MetricCardProps) {
+function MetricCard({ label, value, unit, subValue, caption, badge }: MetricCardProps) {
   const badgeStyles = {
     neutral:
       'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
@@ -50,13 +54,19 @@ function MetricCard({ label, value, unit, caption, badge }: MetricCardProps) {
             </span>
           )}
         </div>
-        <div className="flex items-baseline gap-1 mt-0.5">
+        <div className="flex items-baseline gap-1 mt-0.5 flex-wrap">
           <span className="text-xl sm:text-2xl font-mono font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
             {value}
           </span>
           {unit && (
             <span className="text-xs font-mono text-slate-500 dark:text-slate-400 font-normal">
               {unit}
+            </span>
+          )}
+          {subValue && (
+            <span className="ml-auto text-xs font-mono font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/70">
+              {subValue.value}
+              {subValue.unit ? ` ${subValue.unit}` : ''}
             </span>
           )}
         </div>
@@ -133,19 +143,40 @@ export default function StatusCards({
         label="Debit Air"
         value={reading.Debit !== undefined ? reading.Debit.toFixed(1) : '0.0'}
         unit="L/min"
-        caption="Laju aliran air"
+        subValue={{
+          value: reading.Debit !== undefined ? ((reading.Debit * 1000) / 60).toFixed(1) : '0.0',
+          unit: 'mL/s',
+        }}
+        caption={
+          reading.Debit !== undefined
+            ? `Laju: ${(reading.Debit * 1000).toFixed(0)} mL/min`
+            : 'Laju aliran air'
+        }
+        badge={{
+          text: 'L & mL',
+          variant: 'neutral',
+        }}
       />
 
       {/* 5. Total Akumulasi Debit */}
       <MetricCard
-        label="Total Debit"
+        label="Total Volume"
         value={reading.TotalDebit !== undefined ? (reading.TotalDebit / 1000).toFixed(2) : 'N/A'}
         unit="L"
+        subValue={
+          reading.TotalDebit !== undefined
+            ? { value: reading.TotalDebit.toFixed(1), unit: 'mL' }
+            : undefined
+        }
         caption={
           reading.TotalDebit !== undefined
-            ? `Volume siklus (${reading.TotalDebit.toFixed(1)} mL)`
+            ? `Mililiter: ${reading.TotalDebit.toFixed(1)} mL`
             : 'Volume kumulatif'
         }
+        badge={{
+          text: 'L & mL',
+          variant: 'neutral',
+        }}
       />
 
       {/* 6. Status Batas Maksimum */}
