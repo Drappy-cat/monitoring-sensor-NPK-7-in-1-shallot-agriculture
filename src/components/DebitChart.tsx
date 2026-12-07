@@ -65,8 +65,10 @@ export default function DebitChart({
           yAxisID: 'y',
         },
         {
-          label: 'Total Akumulasi Debit (L)',
-          data: displayReadings.map((r) => r.TotalDebit ?? 0),
+          label: 'Total Akumulasi Volume (L)',
+          data: displayReadings.map((r) =>
+            r.TotalDebit !== undefined ? Number((r.TotalDebit / 1000).toFixed(3)) : 0
+          ),
           borderColor: isDark ? '#c084fc' : '#7c3aed',
           backgroundColor: isDark ? '#c084fc15' : '#7c3aed10',
           borderWidth: 1.75,
@@ -185,7 +187,8 @@ export default function DebitChart({
                 Debit: {latest.Debit !== undefined ? latest.Debit.toFixed(1) : '0.0'} L/min
               </span>
               <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800/80">
-                Total: {latest.TotalDebit !== undefined ? latest.TotalDebit.toFixed(1) : '0.0'} L
+                Total: {latest.TotalDebit !== undefined ? (latest.TotalDebit / 1000).toFixed(2) : '0.00'} L (
+                {latest.TotalDebit !== undefined ? latest.TotalDebit.toFixed(1) : '0.0'} mL)
               </span>
             </div>
           )}

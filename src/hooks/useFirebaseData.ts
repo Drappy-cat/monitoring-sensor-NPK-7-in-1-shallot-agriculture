@@ -11,6 +11,7 @@ import {
   fetchMinuteSeriesFromFirebase,
   fetchHourlySeriesFromFirebase,
   fetchDailySeriesFromFirebase,
+  fetchValveEventsForDate,
 } from '@/lib/aggregates';
 
 const STORAGE_KEY = 'npk_shallot_recent_readings_v3';
@@ -72,12 +73,14 @@ export function useFirebaseData(maxReadings: number = 60): FirebaseDataState {
       isConnected: false,
       error: null,
       activeDate: lastItem?.DateTime ? lastItem.DateTime.split(' ')[0] : '',
-      currentLoop: 2,
-      totalCycles: 19,
+      currentLoop: 1,
+      totalCycles: 22,
       currentCount: 0,
-      lastValveToggleTime: '2026-11-24 22:59:52',
-      lastValveOpenTime: '2026-11-24 22:59:32',
-      lastValveCloseTime: '2026-11-24 22:59:52',
+      lastValveToggleTime: HISTORICAL_VALVE_EVENTS[0]?.DateTime || null,
+      lastValveOpenTime:
+        HISTORICAL_VALVE_EVENTS.find((e) => e.ValveStatus === 'OPEN')?.DateTime || null,
+      lastValveCloseTime:
+        HISTORICAL_VALVE_EVENTS.find((e) => e.ValveStatus === 'CLOSED')?.DateTime || null,
       valveEvents: HISTORICAL_VALVE_EVENTS,
     };
   });
@@ -235,7 +238,7 @@ export function useFirebaseData(maxReadings: number = 60): FirebaseDataState {
           });
         }
 
-        // Fetch genuine Menit, Jam, and Hari series from Firebase RTDB in parallel
+        // Fetch genuine Menit, Jam, and Hari series from Firebase RTDB
         const [minSeries, hourSeries, daySeries] = await Promise.all([
           fetchMinuteSeriesFromFirebase(latest, 30),
           fetchHourlySeriesFromFirebase(dates, latest),
@@ -244,13 +247,40 @@ export function useFirebaseData(maxReadings: number = 60): FirebaseDataState {
 
         if (!isMounted) return;
 
-        setState((prev) => ({
-          ...prev,
-          minuteReadings: minSeries,
-          hourlyReadings: hourSeries,
-          dailyReadings: daySeries,
-          isLoadingHistory: false,
-        }));
+        // Dynamically detect real valve open/close cycles for activeDate
+        const detectedValve = await fetchValveEventsForDate(activeDate, hourSeries);
+
+        if (!isMounted) return;
+
+        setState((prev) => {
+          const seen = new Set(detectedValve.events.map((e) => `${e.DateTime}_${e.ValveStatus}`));
+          const newerCloseCount = detectedValve.events.filter(
+            (e) =>
+              e.ValveStatus === 'CLOSED' &&
+              e.DateTime > (HISTORICAL_VALVE_EVENTS[0]?.DateTime || '')
+          ).length;
+          const mergedEvents = [
+            ...detectedValve.events,
+            ...prev.valveEvents.filter((e) => !seen.has(`${e.DateTime}_${e.ValveStatus}`)),
+          ].slice(0, 30);
+
+          const latestEvt = mergedEvents[0];
+          const latestOpen = mergedEvents.find((e) => e.ValveStatus === 'OPEN')?.DateTime;
+          const latestClose = mergedEvents.find((e) => e.ValveStatus === 'CLOSED')?.DateTime;
+
+          return {
+            ...prev,
+            minuteReadings: minSeries,
+            hourlyReadings: hourSeries,
+            dailyReadings: daySeries,
+            totalCycles: 22 + newerCloseCount,
+            valveEvents: mergedEvents,
+            lastValveToggleTime: latestEvt?.DateTime || prev.lastValveToggleTime,
+            lastValveOpenTime: detectedValve.lastOpenTime || latestOpen || prev.lastValveOpenTime,
+            lastValveCloseTime: detectedValve.lastCloseTime || latestClose || prev.lastValveCloseTime,
+            isLoadingHistory: false,
+          };
+        });
       } catch (err) {
         if (!isMounted) return;
         setState((prev) => ({

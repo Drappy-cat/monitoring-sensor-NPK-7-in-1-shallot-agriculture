@@ -1,4 +1,4 @@
-import type { Reading, TimeInterval } from './types';
+import type { Reading, TimeInterval, ValveEvent } from './types';
 
 export const TELEMETRY_START_TIME = '2026-11-25 00:00:00';
 export const TELEMETRY_START_DATE = '2026-11-25';
@@ -21,6 +21,37 @@ function isValidReading(r: unknown): r is Reading {
       typeof (r as Reading).DateTime === 'string' &&
       (r as Reading).DateTime >= TELEMETRY_START_TIME
   );
+}
+
+/**
+ * Runs async tasks with bounded concurrency so we never exhaust browser HTTP connection pools.
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let idx = 0;
+
+  async function worker() {
+    while (idx < items.length) {
+      const current = idx++;
+      results[current] = await fn(items[current]);
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * Converts raw Firebase TotalDebit (milliliters) to Liters cleanly.
+ */
+export function formatTotalDebitLiters(rawMl: number | undefined): string {
+  if (rawMl === undefined || Number.isNaN(rawMl)) return 'N/A';
+  return (rawMl / 1000).toFixed(2);
 }
 
 /**
@@ -47,7 +78,7 @@ export async function fetchLatestReadingsSlice(
 }
 
 /**
- * Discovers all available dates >= 2026-11-24 in Firebase RTDB using a tiny shallow query.
+ * Discovers all available dates >= 2026-11-25 in Firebase RTDB using a tiny shallow query.
  */
 export async function fetchAvailableDates(): Promise<string[]> {
   try {
@@ -115,8 +146,8 @@ export async function fetchMinuteSeriesFromFirebase(
     slots.push({ date: dateStr, key: `${hh}-${min}` });
   }
 
-  const results = await Promise.all(
-    slots.map((s) => fetchSampleAtTime(s.date, s.key, `${s.key}-59`))
+  const results = await mapWithConcurrency(slots, 10, (s) =>
+    fetchSampleAtTime(s.date, s.key, `${s.key}-59`)
   );
 
   const collected = results.filter((r): r is Reading => r !== null);
@@ -124,7 +155,7 @@ export async function fetchMinuteSeriesFromFirebase(
 }
 
 /**
- * Fetches real hourly samples from Firebase starting 2026-11-25 00:00 up to latestReading.
+ * Fetches real hourly samples from Firebase for the active day (and previous day), bounded safely.
  */
 export async function fetchHourlySeriesFromFirebase(
   dates: string[],
@@ -134,10 +165,11 @@ export async function fetchHourlySeriesFromFirebase(
   const latestDate = latestDt.split(' ')[0] || '';
   const latestHour = latestDt ? Number(latestDt.split(' ')[1]?.substring(0, 2) ?? 23) : 23;
 
+  // Query up to last 2 active days cleanly (prevents 300+ simultaneous HTTP requests as days grow)
+  const targetDates = dates.filter((d) => d >= TELEMETRY_START_DATE).slice(-2);
   const queries: { date: string; startKey: string; endKey: string }[] = [];
 
-  for (const date of dates) {
-    if (date < TELEMETRY_START_DATE) continue;
+  for (const date of targetDates) {
     const maxHour = date === latestDate ? latestHour : 23;
     for (let h = 0; h <= maxHour; h++) {
       const hh = String(h).padStart(2, '0');
@@ -145,8 +177,8 @@ export async function fetchHourlySeriesFromFirebase(
     }
   }
 
-  const results = await Promise.all(
-    queries.map((q) => fetchSampleAtTime(q.date, q.startKey, q.endKey))
+  const results = await mapWithConcurrency(queries, 12, (q) =>
+    fetchSampleAtTime(q.date, q.startKey, q.endKey)
   );
 
   const collected = results.filter((r): r is Reading => r !== null);
@@ -168,19 +200,20 @@ export async function fetchDailySeriesFromFirebase(
   const latestHour = latestDt ? Number(latestDt.split(' ')[1]?.substring(0, 2) ?? 23) : 23;
 
   const queries: { date: string; startKey: string; endKey: string }[] = [];
+  const validDates = dates.filter((d) => d >= TELEMETRY_START_DATE);
+  // Use 2 checkpoints per day when > 4 days exist to stay fast & lightweight
+  const hoursPerDay = validDates.length > 4 ? [0, 12] : [0, 6, 12, 18];
 
-  for (const date of dates) {
-    if (date < TELEMETRY_START_DATE) continue;
-    const hours = [0, 3, 6, 9, 12, 15, 18, 21];
-    for (const h of hours) {
+  for (const date of validDates) {
+    for (const h of hoursPerDay) {
       if (date === latestDate && h > latestHour) continue;
       const hh = String(h).padStart(2, '0');
       queries.push({ date, startKey: `${hh}-00`, endKey: `${hh}-59` });
     }
   }
 
-  const results = await Promise.all(
-    queries.map((q) => fetchSampleAtTime(q.date, q.startKey, q.endKey))
+  const results = await mapWithConcurrency(queries, 10, (q) =>
+    fetchSampleAtTime(q.date, q.startKey, q.endKey)
   );
 
   const collected = results.filter((r): r is Reading => r !== null);
@@ -188,6 +221,128 @@ export async function fetchDailySeriesFromFirebase(
     collected.push(latestReading);
   }
   return dedupeAndSort(collected);
+}
+
+/**
+ * Dynamically detects real valve OPEN/CLOSED transitions for activeDate from hourly samples.
+ */
+export async function fetchValveEventsForDate(
+  date: string,
+  hourlySamples: Reading[]
+): Promise<{
+  events: ValveEvent[];
+  lastOpenTime: string | null;
+  lastCloseTime: string | null;
+}> {
+  const daySamples = hourlySamples
+    .filter((r) => r.DateTime.startsWith(date))
+    .sort((a, b) => a.DateTime.localeCompare(b.DateTime));
+
+  if (daySamples.length < 2) {
+    return { events: [], lastOpenTime: null, lastCloseTime: null };
+  }
+
+  // Locate hour windows where TotalDebit jumped (>= 50 mL) or ValveStatus was OPEN
+  const candidateHours = new Set<number>();
+  for (let i = 1; i < daySamples.length; i++) {
+    const prev = daySamples[i - 1];
+    const curr = daySamples[i];
+    const prevTD = prev.TotalDebit ?? 0;
+    const currTD = curr.TotalDebit ?? 0;
+    const diff = currTD - prevTD;
+    if (
+      diff >= 50 ||
+      curr.ValveStatus === 'OPEN' ||
+      prev.ValveStatus === 'OPEN' ||
+      (currTD > 0 && currTD < prevTD) // reset + possible immediate cycle
+    ) {
+      const hStart = Number(prev.DateTime.split(' ')[1]?.substring(0, 2) ?? 0);
+      const hEnd = Number(curr.DateTime.split(' ')[1]?.substring(0, 2) ?? 0);
+      for (let h = hStart; h <= hEnd; h++) candidateHours.add(h);
+    }
+  }
+
+  if (candidateHours.size === 0) {
+    return { events: [], lastOpenTime: null, lastCloseTime: null };
+  }
+
+  const events: ValveEvent[] = [];
+  let lastOpenTime: string | null = null;
+  let lastCloseTime: string | null = null;
+  let dayCycleNum = 0;
+
+  for (const h of Array.from(candidateHours).sort((a, b) => a - b).slice(-3)) {
+    const hh = String(h).padStart(2, '0');
+    try {
+      const url = `${FIREBASE_RTDB_BASE}/test_kalibrasi/readings/${date}.json?orderBy=%22%24key%22&startAt=%22${hh}-00%22&endAt=%22${hh}-59%22`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const seg = (await res.json()) as Record<string, Reading> | null;
+      if (!seg) continue;
+
+      const sorted = Object.values(seg)
+        .filter(isValidReading)
+        .sort((a, b) => a.DateTime.localeCompare(b.DateTime));
+
+      let prevStatus: string | null = null;
+      let openAtMs: number | null = null;
+
+      for (const r of sorted) {
+        const curStatus = r.ValveStatus || 'CLOSED';
+        if (prevStatus !== null && curStatus !== prevStatus) {
+          if (curStatus === 'OPEN') {
+            dayCycleNum++;
+            lastOpenTime = r.DateTime;
+            openAtMs = new Date(r.DateTime.replace(' ', 'T')).getTime();
+            events.push({
+              DateTime: r.DateTime,
+              ValveStatus: 'OPEN',
+              Looping: dayCycleNum,
+              Count: r.Count ?? 0,
+              Debit: r.Debit ?? 0,
+              TotalDebit: r.TotalDebit ?? 0,
+              AvgMoisture: r.AvgMoisture,
+              Duration: '-',
+              Note: `Katup DIBUKA (AvgMoisture ${r.AvgMoisture?.toFixed(1) ?? '-'}%)`,
+            });
+          } else if (curStatus === 'CLOSED') {
+            lastCloseTime = r.DateTime;
+            const closeAtMs = new Date(r.DateTime.replace(' ', 'T')).getTime();
+            const durSec =
+              openAtMs !== null ? Math.max(1, Math.round((closeAtMs - openAtMs) / 1000)) : null;
+            const durLabel =
+              durSec !== null
+                ? durSec >= 60
+                  ? `${Math.floor(durSec / 60)}m ${durSec % 60}s`
+                  : `${durSec}s`
+                : '-';
+            const tdLiters = formatTotalDebitLiters(r.TotalDebit);
+            events.push({
+              DateTime: r.DateTime,
+              ValveStatus: 'CLOSED',
+              Looping: Math.max(1, dayCycleNum),
+              Count: r.Count ?? 0,
+              Debit: r.Debit ?? 0,
+              TotalDebit: r.TotalDebit ?? 0,
+              AvgMoisture: r.AvgMoisture,
+              Duration: durLabel,
+              Note: `Katup DITUTUP (AvgMoisture ${r.AvgMoisture?.toFixed(1) ?? '-'}%, Total: ${tdLiters} L / ${(r.TotalDebit ?? 0).toFixed(1)} mL)`,
+            });
+            openAtMs = null;
+          }
+        }
+        prevStatus = curStatus;
+      }
+    } catch {
+      // ignore transient window fetch errors
+    }
+  }
+
+  return {
+    events: events.reverse(),
+    lastOpenTime,
+    lastCloseTime,
+  };
 }
 
 function dedupeAndSort(items: Reading[]): Reading[] {
@@ -251,7 +406,6 @@ export function getAggregatedReadings(
       ...(latestReading ? [latestReading] : []),
     ]);
 
-    // Keep one reading (the latest) per YYYY-MM-DD HH:mm bucket
     const minuteMap = new Map<string, Reading>();
     for (const r of merged) {
       const minuteKey = r.DateTime.substring(0, 16); // 'YYYY-MM-DD HH:mm'
@@ -266,7 +420,7 @@ export function getAggregatedReadings(
     return { labels, readings: bucketed };
   }
 
-  // 3. PER JAM (Real hourly Firebase progression since 2026-11-24 00:30)
+  // 3. PER JAM (Real hourly Firebase progression)
   if (interval === 'hour') {
     const merged = dedupeAndSort([
       ...(remoteSeries?.hour || []),
@@ -276,7 +430,7 @@ export function getAggregatedReadings(
     return { labels, readings: merged };
   }
 
-  // 4. PER HARI (Real multi-day Firebase checkpoints since 2026-11-24 00:30)
+  // 4. PER HARI (Real multi-day Firebase checkpoints since 2026-11-25 00:00)
   if (interval === 'day') {
     const merged = dedupeAndSort([
       ...(remoteSeries?.day || []),

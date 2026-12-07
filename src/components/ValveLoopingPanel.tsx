@@ -16,25 +16,23 @@ interface ValveLoopingPanelProps {
 export default function ValveLoopingPanel({
   reading,
   currentLoop,
-  totalCycles = 19,
+  totalCycles = 22,
   currentCount,
   lastValveToggleTime,
-  lastValveOpenTime = '2026-11-24 22:59:32',
-  lastValveCloseTime = '2026-11-24 22:59:52',
+  lastValveOpenTime = '2026-12-07 19:41:19',
+  lastValveCloseTime = '2026-12-07 19:41:39',
   valveEvents,
 }: ValveLoopingPanelProps) {
   const isValveOpen = reading?.ValveStatus === 'OPEN';
-  const loopNum = currentLoop ?? reading?.Looping ?? 2;
+  const loopNum = currentLoop ?? reading?.Looping ?? 1;
   const countNum = currentCount ?? reading?.Count ?? 0;
   const toggleTime = lastValveToggleTime || reading?.DateTime || '-';
   const lastClosedEvent = valveEvents.find((e) => e.ValveStatus === 'CLOSED');
   const lastDuration = isValveOpen ? 'Sedang Aktif' : lastClosedEvent?.Duration || '-';
-  const liveTotalDebit =
-    reading?.TotalDebit !== undefined
-      ? reading.TotalDebit.toFixed(1)
-      : lastClosedEvent?.TotalDebit !== undefined
-      ? lastClosedEvent.TotalDebit.toFixed(1)
-      : '-';
+  const rawTotalMl =
+    reading?.TotalDebit !== undefined ? reading.TotalDebit : lastClosedEvent?.TotalDebit;
+  const liveTotalLiters = rawTotalMl !== undefined ? (rawTotalMl / 1000).toFixed(2) : '-';
+  const liveTotalMl = rawTotalMl !== undefined ? rawTotalMl.toFixed(1) : '-';
 
   return (
     <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 sm:p-5 space-y-4 shadow-xs dark:shadow-none transition-colors">
@@ -115,7 +113,7 @@ export default function ValveLoopingPanel({
             {toggleTime}
           </div>
           <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
-            Durasi terakhir: {lastDuration} ({liveTotalDebit} L)
+            Durasi terakhir: {lastDuration} ({liveTotalLiters} L)
           </div>
         </div>
       </div>
@@ -140,7 +138,9 @@ export default function ValveLoopingPanel({
           </div>
           <div>
             <span className="text-slate-500 dark:text-slate-400">Total Volume Air: </span>
-            <span className="font-semibold text-blue-700 dark:text-blue-400">{liveTotalDebit} Liter</span>
+            <span className="font-semibold text-blue-700 dark:text-blue-400">
+              {liveTotalLiters} L ({liveTotalMl} mL)
+            </span>
           </div>
         </div>
       </div>
@@ -165,7 +165,7 @@ export default function ValveLoopingPanel({
                   <th className="py-2 px-3 text-center font-medium">Siklus</th>
                   <th className="py-2 px-3 text-center font-medium">Durasi</th>
                   <th className="py-2 px-3 text-right font-medium">Debit (L/min)</th>
-                  <th className="py-2 px-3 text-right font-medium">Total Debit (L)</th>
+                  <th className="py-2 px-3 text-right font-medium">Total Volume (L / mL)</th>
                   <th className="py-2 px-3 text-left font-medium">Keterangan / Aksi</th>
                 </tr>
               </thead>
@@ -196,7 +196,9 @@ export default function ValveLoopingPanel({
                       {evt.Debit !== undefined ? evt.Debit.toFixed(1) : '-'}
                     </td>
                     <td className="py-1.5 sm:py-2 px-3 text-right text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                      {evt.TotalDebit !== undefined ? evt.TotalDebit.toFixed(1) : '-'}
+                      {evt.TotalDebit !== undefined
+                        ? `${(evt.TotalDebit / 1000).toFixed(2)} L (${evt.TotalDebit.toFixed(1)} mL)`
+                        : '-'}
                     </td>
                     <td className="py-1.5 sm:py-2 px-3 text-left text-slate-600 dark:text-slate-400 min-w-[200px]">
                       {evt.Note || '-'}

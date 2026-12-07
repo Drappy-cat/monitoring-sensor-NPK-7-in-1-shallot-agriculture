@@ -139,9 +139,13 @@ export default function StatusCards({
       {/* 5. Total Akumulasi Debit */}
       <MetricCard
         label="Total Debit"
-        value={reading.TotalDebit !== undefined ? reading.TotalDebit.toFixed(1) : 'N/A'}
+        value={reading.TotalDebit !== undefined ? (reading.TotalDebit / 1000).toFixed(2) : 'N/A'}
         unit="L"
-        caption="Volume kumulatif"
+        caption={
+          reading.TotalDebit !== undefined
+            ? `Volume siklus (${reading.TotalDebit.toFixed(1)} mL)`
+            : 'Volume kumulatif'
+        }
       />
 
       {/* 6. Status Batas Maksimum */}
